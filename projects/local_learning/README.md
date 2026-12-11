@@ -32,10 +32,11 @@ dendritic-train configs/mnist_neuron_shared.yaml
 dendritic-train configs/mnist_exact_path.yaml
 ```
 
-To use an existing MNIST cache, pass `--data_dir /path/to/datasets` (the folder
-containing `mnist/`). Add `--validate-only` to construct the model, data
-loaders and trainer. To recover the two plotted means over ten seeds from the
-saved test accuracies, run the replay below.
+To use an existing MNIST cache, pass `--data_dir /path/to/data-root`.
+DendriNet reads the raw files in `/path/to/data-root/datasets/mnist/MNIST/raw/`.
+Add `--validate-only` to construct the model, data loaders and trainer.
+To recover the two plotted means over ten seeds from the saved test
+accuracies, run the replay below.
 
 ## What inhibition and the parent response contribute
 
