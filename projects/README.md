@@ -33,6 +33,13 @@ tables. For another paper, link its canonical release here whether it lives
 under `projects/` or in the authors' repository. Cite a version of DendriNet
 and a version of that study's code and data.
 
+The [local-learning examples](local_learning/README.md) compare neuron-wide
+and exact feedback on MNIST, calculate how a shunt and a nonlinear parent
+change terminal credit, and recover a paired comparison of dendritic probes.
+Download the [examples with their data](https://github.com/KempnerInstitute/DendriNet/releases/download/v0.4.0/local-learning-examples.zip)
+to run them with DendriNet v0.4.0. The [four input tables](https://github.com/KempnerInstitute/DendriNet/releases/download/v0.4.0/local-learning-example-data.zip)
+are also available separately.
+
 For each quantitative figure, identify its cohort, input table, units and
 analysis. Include the transformations and statistics needed to recover the
 reported numbers. A single current renderer is sufficient where the drawing

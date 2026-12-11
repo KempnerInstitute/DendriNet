@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add research examples for local credit assignment in branched neurons,
+  with two MNIST training configurations and a replay of paired perturbations.
+
 ## 0.6.0
 
 - The installation guides start with the published core and Studio packages

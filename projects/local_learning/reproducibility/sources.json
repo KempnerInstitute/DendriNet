@@ -1,0 +1,32 @@
+{
+  "library_version": "v0.4.0",
+  "library_commit": "ff5ceea52db1b1c8d6d6a86e5f6572ac62d44544",
+  "manuscript": "a8f9e099d68a6e30daeab6103f69e8cece6d0840",
+  "figure_sources": {
+    "curated_publication/figure_01_plotted.csv": "b18f0958b85b481b5d510642506e67f9803088be4d43561836c6dc5043cef5f1",
+    "matched/paired_endpoints.csv": "693f1425d8d2341edb883dafc342af1140802bcfb5f5f26dafae9bcb0a60a5d4",
+    "matched/paired_contrasts.csv": "02e6495382c8c95b1809cda2eff4f81319869b3708b5bc4e58351f97452c0b9f"
+  },
+  "configs": {
+    "configs/mnist_neuron_shared.yaml": {
+      "condition": "image_ladder_controls/canonical/fresh/condition_020",
+      "training_paper": "83bcf4400db0dac99a8a5fb34a3e977e390a949c",
+      "submitted_sha256": "b75faee96709f82aec75256b3cdf28e3fd756f664127373737f3be81d088fc37",
+      "portable_sha256": "04a824ee2e3c2032d05aefe8581742bdc189d8809c9414b6493883f1fcfb31ff"
+    },
+    "configs/mnist_exact_path.yaml": {
+      "condition": "image_ladder_controls/canonical/fresh/condition_040",
+      "training_paper": "83bcf4400db0dac99a8a5fb34a3e977e390a949c",
+      "submitted_sha256": "dd92b78d3cf12d8968b801e8a5c3e5e2493e2dfcb651116ccae265937af842b2",
+      "portable_sha256": "d57cbd2b052be990f89297097740ea50bac83a68b5f685a48c9118e89d9f3d8e"
+    }
+  },
+  "initial_model_sha256": "aa0598dc9d773d7fa633a37c696f26ef572e52236911475eb67e0a98817fbcfd",
+  "data_file": "local-learning-example-data.zip",
+  "members": {
+    "mnist_accuracy.csv": "7a697288aaf5e6ac8f2bb337e06906cf8ada60123b6fc0496827303c5be491a0",
+    "mnist_reference.csv": "acc50f98e23a1555e56ee56f2e13d20468f4cf8602685afc06dabebb62a78609",
+    "paired_endpoints.csv": "693f1425d8d2341edb883dafc342af1140802bcfb5f5f26dafae9bcb0a60a5d4",
+    "paired_contrasts.csv": "02e6495382c8c95b1809cda2eff4f81319869b3708b5bc4e58351f97452c0b9f"
+  }
+}
