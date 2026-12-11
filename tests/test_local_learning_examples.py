@@ -6,6 +6,8 @@ from pathlib import Path
 import pytest
 import torch
 
+pytestmark = pytest.mark.requires_git_checkout
+
 SCRIPTS = Path(__file__).resolve().parents[1] / "projects/local_learning/analysis"
 
 
