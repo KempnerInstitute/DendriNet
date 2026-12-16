@@ -15,11 +15,12 @@ from dendritic_modeling.networks.architectures.excitation_inhibition.synapse.top
 )
 from dendritic_modeling.networks.utils.weight_transforms import (
     apply_weight_transform,
-    WeightTransformType
+    WeightTransformType,
 )
+from .rewiring import MODES, RewiringState, commit, prepare_pool, validate
 
 
-class DeepstLinear(nn.Module):
+class DeepstLinear(RewiringState, nn.Module):
     def __init__(
         self,
         in_features,
@@ -37,9 +38,21 @@ class DeepstLinear(nn.Module):
         weight_init=0.01,
         weight_transform: WeightTransformType = "exp",
         input_noise=0,
+        pathway="DeepstLinear",
     ):
         super().__init__()
 
+        self.pathway = pathway
+        if rewiring_mode not in MODES:
+            raise ValueError(f"{pathway}: unsupported rewiring mode {rewiring_mode}")
+        if any(type(n) is not int or n < 1 for n in (in_features, out_features)):
+            raise ValueError(f"{pathway}: invalid dimensions {out_features} x {in_features}")
+        if (not isinstance(target_density, (int, float))
+                or not math.isfinite(target_density) or not 0 < target_density <= 1):
+            raise ValueError(f"{pathway}: invalid requested density {target_density}, minimum {out_features} slots")
+        if rewiring_mode == "constant_branch" and (
+                type(synapses_per_branch) is not int or not 1 <= synapses_per_branch <= in_features):
+            raise ValueError(f"{pathway}: requested {synapses_per_branch} per branch, require 1..{in_features}")
         self.in_features = in_features
         self.out_features = out_features
         self.target_density = target_density
@@ -52,7 +65,8 @@ class DeepstLinear(nn.Module):
         self.input_noise = input_noise
 
         # Add K attribute for compatibility with initialize_dendritic_branch_layer
-        self.K = int(target_density * in_features) if in_features else None
+        self.K = (synapses_per_branch if rewiring_mode == "constant_branch"
+                  else int(target_density * in_features))
 
         # Default initialization ranges
         if weight_init_range is None:
@@ -68,17 +82,7 @@ class DeepstLinear(nn.Module):
         self.weight_threshold = weight_threshold
         self.weight_init = weight_init
 
-        # For constant_branch mode
-        if rewiring_mode == "constant_branch":
-            if synapses_per_branch is None:
-                raise ValueError(
-                    "synapses_per_branch must be specified for constant_branch mode"
-                )
-            if synapses_per_branch > in_features:
-                raise ValueError(
-                    f"synapses_per_branch ({synapses_per_branch}) cannot exceed in_features ({in_features})"
-                )
-            self.synapses_per_branch = synapses_per_branch
+        self.synapses_per_branch = synapses_per_branch
 
         # Total number of possible connections
         self.total_connections = out_features * in_features
@@ -88,6 +92,9 @@ class DeepstLinear(nn.Module):
             self.target_connections = out_features * synapses_per_branch
         else:
             self.target_connections = int(self.total_connections * target_density)
+
+        if self.target_connections < out_features:
+            raise ValueError(f"{pathway}: requested {self.target_connections}, minimum {out_features} active slots")
 
         # Initialize weights parameter
         if self.init_method is not None and self.init_method in TOPK_INIT_METHODS:
@@ -133,56 +140,39 @@ class DeepstLinear(nn.Module):
         # Initialize connectivity
         self._initialize_connectivity()
 
-        # Store freeze flag
-        self.freeze_connectivity = freeze_connectivity
+        validate(self.mask, self.target_connections, pathway)
+        self._capture_rewiring_state(self._layout(), self.mask.sum(1).tolist())
 
-        # Store weight threshold for pruning
-        self.weight_threshold = weight_threshold
+    def _layout(self):
+        if self.rewiring_mode == "constant_branch" and self.synapses_per_branch != self.K:
+            raise RuntimeError(f"{self.pathway}: changed constant branch size")
+        return (MODES.index(self.rewiring_mode), self.in_features, self.out_features,
+                self.target_connections, *self.mask.shape)
+
+    def _check_saved_budgets(self, counts):
+        if (len(counts) != self.out_features or sum(counts) != self.target_connections
+                or min(counts) < 1 or max(counts) > self.in_features
+                or (self.rewiring_mode == "constant_branch" and set(counts) != {self.synapses_per_branch})):
+            raise RuntimeError(f"{self.pathway}: incompatible saved row budgets")
 
     def _initialize_connectivity(self):
         if self.rewiring_mode == "constant_branch":
             # Initialize with constant number of connections per branch
             for neuron_idx in range(self.out_features):
                 # Randomly select synapses_per_branch input connections
-                input_indices = torch.randperm(self.in_features)[
+                input_indices = torch.randperm(self.in_features, device=self.mask.device)[
                     : self.synapses_per_branch
                 ]
-                for input_idx in input_indices:
-                    self.mask[neuron_idx, input_idx] = True
+                self.mask[neuron_idx, input_indices] = True
         else:
-            # Initialization for global or local modes.
-            #
-            # Guarantee ≥ 1 active synapse per branch by giving each branch one
-            # randomly-chosen connection first, then distribute the remaining
-            # (target_connections - out_features) connections uniformly at random.
-            #
-            # Without this guarantee, a pure random placement (uniform over all
-            # out_features × in_features slots) can leave some branches empty,
-            # especially at low density.  An empty branch causes
-            # division-by-zero / degenerate output in branch_layer.py's shunting
-            # computation, and forces the zero-synapse guard in
-            # _create_new_connections to add connections outside the normal
-            # num_pruned budget.
-            connections_to_activate = self.target_connections
-
-            with torch.no_grad():
-                # Phase 1: one random connection per branch (guaranteed minimum).
-                branches_to_seed = min(self.out_features, connections_to_activate)
-                for neuron_idx in range(branches_to_seed):
-                    col = torch.randint(self.in_features, (1,)).item()
-                    self.mask[neuron_idx, col] = True
-
-                # Phase 2: distribute remaining connections uniformly at random
-                # over all unoccupied slots.
-                remaining = connections_to_activate - branches_to_seed
-                if remaining > 0:
-                    available = (~self.mask).nonzero(as_tuple=False)  # (N, 2)
-                    n_available = len(available)
-                    if n_available > 0:
-                        chosen = torch.randperm(n_available)[:remaining]
-                        for idx in chosen:
-                            i, j = available[idx]
-                            self.mask[i, j] = True
+            # One per row, then uniform sampling over unoccupied slots.
+            for row in range(self.out_features):
+                self.mask[row, torch.randint(self.in_features, (1,), device=self.mask.device)] = True
+            remaining = self.target_connections - self.out_features
+            if remaining:
+                slots = (~self.mask).flatten().nonzero().flatten()
+                chosen = torch.randperm(len(slots), device=self.mask.device)[:remaining]
+                self.mask.view(-1)[slots[chosen]] = True
 
     def weight(self):
         """Return the actual weight values (after transformation)"""
@@ -213,239 +203,13 @@ class DeepstLinear(nn.Module):
         weighted_synapses = cell_weights[:, None, None] * synapse_weights
         return weighted_synapses.sum(dim=0)
 
+    def prepare_rewiring(self, *, frozen=False):
+        self._check_layout(self._layout(), self.pathway)
+        budgets = (sum(self._budgets),) if self.rewiring_mode == "global" else self._budgets
+        return prepare_pool([self], budgets, self.pathway, frozen=frozen, standalone=True)
+
     def apply_noise_and_enforce_constraints(self):
-        """
-        Apply Brownian motion-like noise and enforce connectivity constraints.
-        Modified to support freezing connectivity while maintaining stability.
-        """
-        with torch.no_grad():
-            # Get current weights
-            current_weights = self.weight()
-
-            # Always apply basic constraints for numerical stability
-            if self.param_space == "log":
-                # Use a tighter clamping range for better stability
-                self.pre_w.data = torch.clamp(self.pre_w.data, min=-10.0, max=10.0)
-            elif self.param_space == "presigmoid":
-                self.pre_w.data = torch.clamp(self.pre_w.data, min=-5.0, max=5.0)
-            elif self.param_space == "uniform":
-                pass
-
-            # Skip rewiring if connectivity is frozen
-            if self.freeze_connectivity:
-                return
-
-            # Continue with normal rewiring process for non-frozen connectivity
-
-            # Apply Gaussian noise if enabled
-            if self.use_noise:
-                noise = torch.zeros_like(current_weights)
-                noise[self.mask] = (
-                    torch.randn(self.mask.sum(), device=self.mask.device) * self.sigma
-                )
-                current_weights = current_weights + noise
-
-            # Find connections to prune (weights <= weight_threshold)
-            to_prune = (current_weights <= self.weight_threshold) & self.mask
-
-            # Count pruned connections
-            num_pruned = to_prune.sum().item()
-
-            # Update mask (remove pruned connections)
-            self.mask[to_prune] = False
-
-            # Create new random connections
-            if num_pruned > 0:
-                self._create_new_connections(to_prune)
-
-    def _create_new_connections(self, pruned_mask):
-        """
-        Create new random connections based on the rewiring mode
-        """
-        if self.rewiring_mode == "constant_branch":
-            # For each branch, maintain a constant number of synapses
-            for neuron_idx in range(self.out_features):
-                # Current active synapses at this branch
-                current_active = self.mask[neuron_idx].sum().item()
-
-                # How many synapses need to be added
-                to_add = self.synapses_per_branch - current_active
-
-                if to_add > 0:
-                    # Get potential input neurons for new connections
-                    potential_inputs = ~self.mask[neuron_idx]
-                    potential_indices = torch.nonzero(
-                        potential_inputs, as_tuple=False
-                    ).squeeze(1)
-
-                    if len(potential_indices) > 0:
-                        # Randomly select input neurons to connect
-                        num_to_select = min(to_add, len(potential_indices))
-                        selected_indices = potential_indices[
-                            torch.randperm(len(potential_indices))[:num_to_select]
-                        ]
-
-                        # Create new connections
-                        for input_idx in selected_indices:
-                            self.mask[neuron_idx, input_idx] = True
-                            self.pre_w.data[neuron_idx, input_idx] = (
-                                self._initialize_new_weight()
-                            )
-
-        elif self.rewiring_mode == "local":
-            # Local rewiring - only create connections within the same neuron
-            for neuron_idx in range(self.out_features):
-                # Count pruned connections for this neuron
-                pruned_for_neuron = pruned_mask[neuron_idx].sum().item()
-
-                if pruned_for_neuron > 0:
-                    # Get potential new connections for this neuron
-                    potential_connections = ~self.mask[neuron_idx]
-
-                    if potential_connections.sum() > 0:
-                        # Get indices of potential connections
-                        flat_indices = torch.nonzero(
-                            potential_connections, as_tuple=False
-                        )
-
-                        # Randomly select indices to add
-                        num_to_add = min(pruned_for_neuron, len(flat_indices))
-                        if num_to_add > 0:
-                            selected_indices = torch.randperm(len(flat_indices))[
-                                :num_to_add
-                            ]
-                            selected_connections = flat_indices[selected_indices]
-
-                            # Add new connections
-                            for in_idx in selected_connections:
-                                self.mask[neuron_idx, in_idx] = True
-                                self.pre_w.data[neuron_idx, in_idx] = (
-                                    self._initialize_new_weight()
-                                )
-
-        else:  # 'global' rewiring mode
-            # Count total pruned connections
-            num_pruned = pruned_mask.sum().item()
-
-            if num_pruned == 0:
-                return
-
-            # Potential slots available for new connections (post-prune mask).
-            # Use a mutable copy so we can mark slots as claimed during the
-            # per-branch guarantee phase without double-assigning them.
-            potential_connections = (~self.mask).clone()
-
-            if potential_connections.sum() == 0:
-                return
-
-            # ------------------------------------------------------------------
-            # Zero-synapse guard (phase 1): guarantee ≥ 1 active synapse per
-            # branch BEFORE the global distribution runs.
-            #
-            # This covers two cases:
-            #   (a) branches that were active and got pruned to zero
-            #   (b) branches that were ALREADY empty before pruning (possible in
-            #       global mode at low density, where random initialization may
-            #       leave some branches with 0 connections)
-            #
-            # Each rescued branch consumes one slot from num_pruned so the total
-            # connection count stays equal to the pruned count.  When empty
-            # branches outnumber num_pruned (very sparse layers), any remaining
-            # empty branches are caught by the post-processing pass below.
-            # ------------------------------------------------------------------
-            branch_counts = self.mask.sum(dim=1)          # (out_features,)
-            empty_branches = (branch_counts == 0).nonzero(as_tuple=False).squeeze(1)
-
-            for branch_idx in empty_branches:
-                if num_pruned <= 0:
-                    break
-                candidate_inputs = potential_connections[branch_idx].nonzero(
-                    as_tuple=False
-                ).squeeze(1)
-                if len(candidate_inputs) == 0:
-                    continue
-                chosen_col = candidate_inputs[
-                    torch.randint(len(candidate_inputs), (1,), device=candidate_inputs.device)
-                ].item()
-                self.mask[branch_idx, chosen_col] = True
-                self.pre_w.data[branch_idx, chosen_col] = self._initialize_new_weight()
-                potential_connections[branch_idx, chosen_col] = False
-                num_pruned -= 1
-
-            # ------------------------------------------------------------------
-            # Distribute remaining replacement connections globally (original
-            # behaviour).
-            # ------------------------------------------------------------------
-            if num_pruned > 0 and potential_connections.sum() > 0:
-                flat_indices = torch.nonzero(potential_connections, as_tuple=False)
-
-                # Randomly select indices to add
-                num_to_add = min(num_pruned, len(flat_indices))
-                if num_to_add > 0:
-                    selected_indices = torch.randperm(len(flat_indices))[:num_to_add]
-                    selected_connections = flat_indices[selected_indices]
-
-                    # Add new connections
-                    for i, j in selected_connections:
-                        self.mask[i, j] = True
-                        self.pre_w.data[i, j] = self._initialize_new_weight()
-
-            # ------------------------------------------------------------------
-            # Zero-synapse guard (phase 2): final post-processing pass.
-            #
-            # Runs AFTER all distribution.  Catches any branches still empty
-            # (e.g. when num_pruned was exhausted before all empty branches were
-            # rescued above, or when global distribution happens to leave a branch
-            # empty).  Matches the approach in deepstnet.py.
-            #
-            # This pass may add connections beyond num_pruned in degenerate cases
-            # (very low density, many initially-empty branches).
-            # ------------------------------------------------------------------
-            for branch_idx in range(self.out_features):
-                if self.mask[branch_idx].sum() > 0:
-                    continue  # healthy — no action needed
-                available = (~self.mask[branch_idx]).nonzero(
-                    as_tuple=False
-                ).squeeze(1)
-                if len(available) == 0:
-                    continue  # every slot occupied — cannot rescue
-                chosen_col = available[
-                    torch.randint(len(available), (1,), device=available.device)
-                ].item()
-                self.mask[branch_idx, chosen_col] = True
-                self.pre_w.data[branch_idx, chosen_col] = self._initialize_new_weight()
-
-    def _initialize_new_weight(self):
-        """Helper method to initialize a new weight according to the chosen method"""
-        if self.init_method is not None and self.init_method in TOPK_INIT_METHODS:
-            # Create a tensor with at least 2 dimensions for initialization
-            temp = torch.zeros(2, 2, device=self.pre_w.device)  # Changed from 1D to 2D
-            TOPK_INIT_METHODS[self.init_method](temp)
-
-            # Just use one value from the initialized tensor
-            value = temp[0, 0].item()
-
-            # Apply transformations for log/presigmoid if needed
-            if self.param_space == "log":
-                # New connections are born at weight_init in weight space,
-                # which is log(weight_init) in pre_w space.
-                # Previously this incorrectly used weight_threshold here,
-                # causing new connections to be born at exactly the death
-                # threshold and immediately re-pruned.
-                value = math.log(max(self.weight_init, 1e-8))
-            elif self.param_space == "presigmoid":
-                value = max(min(value, 1 - 1e-6), 1e-6)
-                value = math.log(value / (1 - value))
-            elif self.param_space == "uniform":
-                pass
-            return value
-        else:
-            # Default to uniform initialization with the specified range
-            return (
-                torch.empty(1, device=self.pre_w.device)
-                .uniform_(self.weight_init_range[0], self.weight_init_range[1])
-                .item()
-            )
+        commit(self.prepare_rewiring())
 
     def get_connectivity_stats(self):
         """

@@ -132,6 +132,8 @@ class DendriticBranchLayer(nn.Module):
         # DEEPST specific parameters, clean up later
         self.use_noise = use_noise
         self.rewiring_mode = rewiring_mode
+        if topk_type == "deepst" and (type(rewire_frequency) is not int or rewire_frequency < 1):
+            raise ValueError("rewire_frequency must be a positive integer")
         self.rewire_frequency = rewire_frequency
         self.synapses_per_branch = synapses_per_branch
         self.sigma = sigma
@@ -273,6 +275,7 @@ class DendriticBranchLayer(nn.Module):
             return DeepstLinear(
                 in_features=in_features,
                 out_features=out_features,
+                pathway=f"level {self.layer_idx} {cell_type}",
                 target_density=(
                     self.excitatory_target_density
                     if cell_type == "exc"
@@ -332,20 +335,21 @@ class DendriticBranchLayer(nn.Module):
 
     # DEEPST specific method
     def apply_rewiring(self):
-        """
-        Apply rewiring to all synaptic connections.
-        """
-        if hasattr(self, "step_counter"):
-            self.step_counter += 1
-            rewire_condition = self.step_counter % self.rewire_frequency == 0
-            if rewire_condition and hasattr(
-                self.branch_excitation, "apply_noise_and_enforce_constraints"
-            ):
-                self.branch_excitation.apply_noise_and_enforce_constraints()
-            if rewire_condition and hasattr(
-                self.branch_inhibition, "apply_noise_and_enforce_constraints"
-            ):
-                self.branch_inhibition.apply_noise_and_enforce_constraints()
+        """Direct calls schedule once. Network-level calls own their schedule."""
+        from ..synapse.rewiring import commit
+
+        layers = [l for l in (self.branch_excitation, self.branch_inhibition)
+                  if isinstance(l, DeepstLinear)]
+        if not layers:
+            return
+        updates = []
+        for layer in layers:
+            skip = (layer.step_counter + 1) % self.rewire_frequency != 0
+            updates.extend(layer.prepare_rewiring(frozen=skip))
+        commit(updates)
+        for layer in layers:
+            layer.step_counter += 1
+        self.step_counter = layers[0].step_counter
 
     def forward(self, x, inhibitory_input=None, branch_input=None):
         if self.use_shunting:

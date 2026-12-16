@@ -7,6 +7,8 @@ excitatory and inhibitory cell populations.
 
 from typing import Any, Optional
 
+from .synapse.rewiring import commit
+
 import torch
 import torch.nn as nn
 
@@ -205,12 +207,21 @@ class ExcitationInhibitionLayer(nn.Module):
             self.inhibitory_cells.decay_weights(weight_decay, weight_boosting)
         self.excitatory_cells.decay_weights(weight_decay, weight_boosting)
 
-    def apply_rewiring(self):
-        if self.inhibitory_cells is not None and hasattr(
-            self.inhibitory_cells, "apply_rewiring"
-        ):
-            self.inhibitory_cells.apply_rewiring()
-        self.excitatory_cells.apply_rewiring()
+    def apply_rewiring(self, *, pending=None):
+        staged = [] if pending is None else pending
+        for cells in (self.inhibitory_cells, self.excitatory_cells):
+            if isinstance(cells, DeepstNet):
+                cells.apply_rewiring(pending=staged)
+            elif hasattr(cells, "apply_rewiring"):
+                cells.apply_rewiring()
+        if pending is None:
+            self.commit_rewiring(staged)
+
+    @staticmethod
+    def commit_rewiring(staged):
+        for cells, updates in staged:
+            commit(updates)
+            cells.step_counter += 1
 
     def forward(
         self,

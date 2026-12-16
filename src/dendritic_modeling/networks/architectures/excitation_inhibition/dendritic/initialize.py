@@ -64,6 +64,10 @@ def _truncated_normal_moments(
         mean_c: E[X | X > alpha]
         var_c: Var[X | X > alpha]
     """
+    # At full density there is no truncation. Avoid (-inf) * 0 below.
+    if upper_quantile == 1:
+        return float("-inf"), mean, std**2
+
     # Determine threshold alpha such that P(X > alpha) = upper_quantile
     # gamma = (alpha - mean) / std
     gamma = norm.ppf(1 - upper_quantile)

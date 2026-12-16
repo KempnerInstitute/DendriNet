@@ -411,9 +411,10 @@ class ExcitationInhibitionNetwork(nn.Module):
             layer.decay_weights(weight_decay, weight_boosting)
 
     def apply_rewiring(self):
+        pending = []
         for layer in self.layers:
-            layer: ExcitationInhibitionLayer
-            layer.apply_rewiring()
+            layer.apply_rewiring(pending=pending)
+        ExcitationInhibitionLayer.commit_rewiring(pending)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         """
